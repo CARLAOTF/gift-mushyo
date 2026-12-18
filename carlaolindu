@@ -1,0 +1,645 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+
+local LocalPlayer = Players.LocalPlayer
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+
+local env = (getgenv and getgenv()) or _G
+local queueFunc = (syn and syn.queue_on_teleport) or queue_on_teleport or (fluxus and fluxus.queue_on_teleport)
+local clearQueueFunc = (syn and syn.clear_queue_on_teleport) or clear_queue_on_teleport
+
+-- [[ PERFIL / PREVIEW ]]
+local PROFILE_NICK = "carlao"
+local PROFILE_USER_ID = (LocalPlayer and LocalPlayer.UserId > 0 and LocalPlayer.UserId) or 1156701976
+
+-- [[ ANTI-AFK ]]
+local afkConnection = nil
+
+if not env.AntiAFK_Loaded then
+	env.AntiAFK_Loaded = true
+
+	local function antiAfkPulse()
+		pcall(function()
+			VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Unknown, false, game)
+			VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Unknown, false, game)
+		end)
+
+		pcall(function()
+			local position = UserInputService:GetMouseLocation()
+			VirtualInputManager:SendMouseMoveEvent(position.X, position.Y, game)
+		end)
+
+		local fire = env.firesignal or env.fireSignal
+		if type(fire) == "function" then
+			pcall(fire, UserInputService.WindowFocused)
+		end
+	end
+
+	afkConnection = LocalPlayer.Idled:Connect(function()
+		antiAfkPulse()
+	end)
+end
+
+-- [[ AUTO COLLECT: BATTLEPASS PICKUPS ]]
+local PICKUPS_FOLDER_NAME = "BattlepassPickups"
+local TARGET_NAMES = {
+	GreenGift = true,
+	YellowGift = true,
+	BlueGift = true,
+	RedGift = true,
+}
+
+local running = false
+local destroyed = false
+local autoExecEnabled = (env.BattlepassAutoExec == true)
+local delaySeconds = tonumber(env.BattlepassDelay) or 0.25
+local connections = {}
+local loopThread = nil
+
+local function getSelfScriptSource()
+	if env.BattlepassScriptSource and type(env.BattlepassScriptSource) == "string" then
+		return env.BattlepassScriptSource
+	end
+	if type(debug) == "table" and type(debug.info) == "function" then
+		local src = debug.info(1, "s")
+		if type(src) == "string" and src ~= "" and not src:find("^%[") and type(readfile) == "function" then
+			local ok, content = pcall(readfile, src)
+			if ok and type(content) == "string" and content ~= "" then
+				env.BattlepassScriptSource = content
+				return content
+			end
+		end
+	end
+	return nil
+end
+
+local function queueSelfOnTeleport()
+	if destroyed or not autoExecEnabled then
+		return
+	end
+	if type(queueFunc) ~= "function" then
+		return
+	end
+	local src = getSelfScriptSource()
+	if src then
+		pcall(queueFunc, src)
+	end
+end
+
+local function getCharacterParts()
+	local char = LocalPlayer.Character
+	if not char then
+		return nil, nil, nil
+	end
+	local humanoid = char:FindFirstChildOfClass("Humanoid")
+	local hrp = char:FindFirstChild("HumanoidRootPart") or char:FindFirstChildWhichIsA("BasePart")
+	return char, humanoid, hrp
+end
+
+local function getGiftTopAndPart(giftModel)
+	if not giftModel or not giftModel.Parent then
+		return nil, nil
+	end
+	if giftModel:IsA("BasePart") then
+		local topY = giftModel.Position.Y + (giftModel.Size.Y * 0.5)
+		return Vector3.new(giftModel.Position.X, topY, giftModel.Position.Z), giftModel
+	end
+	if giftModel:IsA("Model") then
+		local anyPart = giftModel:FindFirstChildWhichIsA("BasePart", true)
+		local okBBox, cf, size = pcall(function()
+			return giftModel:GetBoundingBox()
+		end)
+		if okBBox and typeof(cf) == "CFrame" and typeof(size) == "Vector3" then
+			local topY = cf.Position.Y + (size.Y * 0.5)
+			return Vector3.new(cf.Position.X, topY, cf.Position.Z), (giftModel.PrimaryPart or anyPart)
+		end
+		local okPivot, pivotCf = pcall(function()
+			return giftModel:GetPivot()
+		end)
+		if okPivot and typeof(pivotCf) == "CFrame" then
+			return pivotCf.Position, (giftModel.PrimaryPart or anyPart)
+		end
+		if anyPart then
+			local topY = anyPart.Position.Y + (anyPart.Size.Y * 0.5)
+			return Vector3.new(anyPart.Position.X, topY, anyPart.Position.Z), anyPart
+		end
+	end
+	return nil, nil
+end
+
+local function getCharacterClearance(char, humanoid, hrp)
+	local hip = 3.0
+	if humanoid and humanoid.HipHeight and humanoid.HipHeight > 0 then
+		hip = humanoid.HipHeight
+	end
+	local halfH = (hrp and hrp.Size and (hrp.Size.Y * 0.5)) or 1.0
+	return hip + halfH + 3.5
+end
+
+local function dropOntoGift(giftModel)
+	if not running or destroyed then
+		return
+	end
+	if not TARGET_NAMES[giftModel.Name] then
+		return
+	end
+	local char, humanoid, hrp = getCharacterParts()
+	if not hrp then
+		return
+	end
+	local topPos, part = getGiftTopAndPart(giftModel)
+	if not topPos or not giftModel.Parent then
+		return
+	end
+
+	local clearance = getCharacterClearance(char, humanoid, hrp)
+	local startPos = Vector3.new(topPos.X, topPos.Y + clearance, topPos.Z)
+	local lookTarget = Vector3.new(topPos.X, topPos.Y, topPos.Z + 1)
+
+	pcall(function()
+		if humanoid then
+			humanoid.Sit = false
+			humanoid.PlatformStand = false
+			humanoid:ChangeState(Enum.HumanoidStateType.Freefall)
+		end
+		hrp.AssemblyAngularVelocity = Vector3.zero
+		hrp.AssemblyLinearVelocity = Vector3.new(0, -14, 0)
+	end)
+
+	pcall(function()
+		hrp.CFrame = CFrame.lookAt(startPos, lookTarget)
+	end)
+
+	local dropDeadline = os.clock() + 0.4
+	while running and not destroyed and giftModel.Parent and os.clock() < dropDeadline do
+		char, humanoid, hrp = getCharacterParts()
+		if not hrp then
+			break
+		end
+		local curTop = select(1, getGiftTopAndPart(giftModel)) or topPos
+		local targetMinY = curTop.Y + ((humanoid and humanoid.HipHeight and humanoid.HipHeight > 0 and humanoid.HipHeight) or 3.0) + ((hrp.Size and hrp.Size.Y * 0.5) or 1.0)
+		local nextY = math.max(targetMinY, hrp.Position.Y - 1.35)
+		local nextPos = Vector3.new(curTop.X, nextY, curTop.Z)
+
+		pcall(function()
+			if humanoid then
+				humanoid.Sit = false
+				humanoid.PlatformStand = false
+			end
+			hrp.CFrame = CFrame.lookAt(nextPos, Vector3.new(curTop.X, curTop.Y, curTop.Z + 1))
+			hrp.AssemblyAngularVelocity = Vector3.zero
+			hrp.AssemblyLinearVelocity = Vector3.new(0, -10, 0)
+		end)
+
+		if nextY <= targetMinY + 0.15 then
+			break
+		end
+
+		RunService.Heartbeat:Wait()
+	end
+
+	local prompt = giftModel:FindFirstChildWhichIsA("ProximityPrompt", true)
+	if prompt and typeof(fireproximityprompt) == "function" then
+		pcall(function()
+			fireproximityprompt(prompt)
+		end)
+	end
+
+	if part and part.Parent and typeof(firetouchinterest) == "function" then
+		pcall(function()
+			firetouchinterest(hrp, part, 0)
+			task.wait()
+			firetouchinterest(hrp, part, 1)
+		end)
+	end
+end
+
+local function scanAndCollectOnce()
+	local folder = workspace:FindFirstChild(PICKUPS_FOLDER_NAME)
+	if not folder then
+		return
+	end
+	for _, desc in ipairs(folder:GetDescendants()) do
+		if not running or destroyed then
+			break
+		end
+		if TARGET_NAMES[desc.Name] and desc.Parent then
+			dropOntoGift(desc)
+			task.wait(math.max(0.05, delaySeconds))
+		end
+	end
+end
+
+local function startAutoCollect()
+	if running or destroyed then
+		return
+	end
+	running = true
+	loopThread = task.spawn(function()
+		while running and not destroyed do
+			scanAndCollectOnce()
+			task.wait(math.max(0.05, delaySeconds))
+		end
+	end)
+end
+
+local function stopAutoCollect()
+	running = false
+	if loopThread then
+		pcall(task.cancel, loopThread)
+		loopThread = nil
+	end
+end
+
+-- [[ UI NATALINA: PAINEL DO CARLAO ]]
+local existingGui = PlayerGui:FindFirstChild("PainelDoCarlaoGui")
+if existingGui then
+	existingGui:Destroy()
+end
+
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "PainelDoCarlaoGui"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+ScreenGui.Parent = PlayerGui
+
+local MainFrame = Instance.new("Frame")
+MainFrame.Name = "MainFrame"
+MainFrame.Size = UDim2.new(0, 314, 0, 238)
+MainFrame.Position = UDim2.new(0.5, -157, 0.22, 0)
+MainFrame.BackgroundColor3 = Color3.fromRGB(22, 46, 34)
+MainFrame.BorderSizePixel = 0
+MainFrame.Active = true
+MainFrame.Parent = ScreenGui
+
+local MainCorner = Instance.new("UICorner")
+MainCorner.CornerRadius = UDim.new(0, 12)
+MainCorner.Parent = MainFrame
+
+local MainStroke = Instance.new("UIStroke")
+MainStroke.Color = Color3.fromRGB(218, 178, 72)
+MainStroke.Thickness = 2
+MainStroke.Parent = MainFrame
+
+local TopBar = Instance.new("Frame")
+TopBar.Name = "TopBar"
+TopBar.Size = UDim2.new(1, 0, 0, 34)
+TopBar.BackgroundColor3 = Color3.fromRGB(158, 34, 42)
+TopBar.BorderSizePixel = 0
+TopBar.Parent = MainFrame
+
+local TopCorner = Instance.new("UICorner")
+TopCorner.CornerRadius = UDim.new(0, 12)
+TopCorner.Parent = TopBar
+
+local TopAccent = Instance.new("Frame")
+TopAccent.Size = UDim2.new(1, 0, 0, 3)
+TopAccent.Position = UDim2.new(0, 0, 1, -3)
+TopAccent.BackgroundColor3 = Color3.fromRGB(238, 245, 242)
+TopAccent.BorderSizePixel = 0
+TopAccent.Parent = TopBar
+
+local TitleLabel = Instance.new("TextLabel")
+TitleLabel.Size = UDim2.new(1, -16, 1, -3)
+TitleLabel.Position = UDim2.new(0, 12, 0, 0)
+TitleLabel.BackgroundTransparency = 1
+TitleLabel.Text = "Painel do Carlao"
+TitleLabel.TextColor3 = Color3.fromRGB(255, 248, 232)
+TitleLabel.TextSize = 14
+TitleLabel.Font = Enum.Font.GothamBold
+TitleLabel.TextXAlignment = Enum.TextXAlignment.Left
+TitleLabel.Parent = TopBar
+
+-- Coluna da esquerda: Controles
+local ControlsFrame = Instance.new("Frame")
+ControlsFrame.Name = "ControlsFrame"
+ControlsFrame.Size = UDim2.new(0, 184, 1, -46)
+ControlsFrame.Position = UDim2.new(0, 10, 0, 40)
+ControlsFrame.BackgroundColor3 = Color3.fromRGB(16, 35, 26)
+ControlsFrame.BorderSizePixel = 0
+ControlsFrame.Parent = MainFrame
+
+local ControlsCorner = Instance.new("UICorner")
+ControlsCorner.CornerRadius = UDim.new(0, 8)
+ControlsCorner.Parent = ControlsFrame
+
+local ControlsStroke = Instance.new("UIStroke")
+ControlsStroke.Color = Color3.fromRGB(56, 112, 82)
+ControlsStroke.Thickness = 1
+ControlsStroke.Parent = ControlsFrame
+
+local ToggleBtn = Instance.new("TextButton")
+ToggleBtn.Name = "ToggleBtn"
+ToggleBtn.Size = UDim2.new(1, -14, 0, 34)
+ToggleBtn.Position = UDim2.new(0, 7, 0, 8)
+ToggleBtn.BackgroundColor3 = Color3.fromRGB(168, 36, 44)
+ToggleBtn.Text = "Status: DESATIVADO"
+ToggleBtn.TextColor3 = Color3.fromRGB(255, 250, 240)
+ToggleBtn.TextSize = 12
+ToggleBtn.Font = Enum.Font.GothamBold
+ToggleBtn.Parent = ControlsFrame
+
+local ToggleCorner = Instance.new("UICorner")
+ToggleCorner.CornerRadius = UDim.new(0, 6)
+ToggleCorner.Parent = ToggleBtn
+
+local AutoExecLabel = Instance.new("TextLabel")
+AutoExecLabel.Size = UDim2.new(0.54, 0, 0, 28)
+AutoExecLabel.Position = UDim2.new(0, 8, 0, 48)
+AutoExecLabel.BackgroundTransparency = 1
+AutoExecLabel.Text = "Auto Exec:"
+AutoExecLabel.TextColor3 = Color3.fromRGB(235, 244, 238)
+AutoExecLabel.TextSize = 12
+AutoExecLabel.Font = Enum.Font.GothamBold
+AutoExecLabel.TextXAlignment = Enum.TextXAlignment.Left
+AutoExecLabel.Parent = ControlsFrame
+
+local AutoExecBtn = Instance.new("TextButton")
+AutoExecBtn.Name = "AutoExecBtn"
+AutoExecBtn.Size = UDim2.new(0.38, 0, 0, 28)
+AutoExecBtn.Position = UDim2.new(0.57, 0, 0, 48)
+AutoExecBtn.TextSize = 12
+AutoExecBtn.Font = Enum.Font.GothamBold
+AutoExecBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+AutoExecBtn.Parent = ControlsFrame
+
+local AutoExecCorner = Instance.new("UICorner")
+AutoExecCorner.CornerRadius = UDim.new(0, 6)
+AutoExecCorner.Parent = AutoExecBtn
+
+local function refreshAutoExecVisual()
+	if autoExecEnabled then
+		AutoExecBtn.Text = "SIM"
+		AutoExecBtn.BackgroundColor3 = Color3.fromRGB(38, 148, 72)
+	else
+		AutoExecBtn.Text = "NAO"
+		AutoExecBtn.BackgroundColor3 = Color3.fromRGB(145, 36, 44)
+	end
+end
+refreshAutoExecVisual()
+
+local DelayLabel = Instance.new("TextLabel")
+DelayLabel.Size = UDim2.new(0.54, 0, 0, 28)
+DelayLabel.Position = UDim2.new(0, 8, 0, 82)
+DelayLabel.BackgroundTransparency = 1
+DelayLabel.Text = "Delay (s):"
+DelayLabel.TextColor3 = Color3.fromRGB(235, 244, 238)
+DelayLabel.TextSize = 12
+DelayLabel.Font = Enum.Font.GothamBold
+DelayLabel.TextXAlignment = Enum.TextXAlignment.Left
+DelayLabel.Parent = ControlsFrame
+
+local DelayBox = Instance.new("TextBox")
+DelayBox.Name = "DelayBox"
+DelayBox.Size = UDim2.new(0.38, 0, 0, 28)
+DelayBox.Position = UDim2.new(0.57, 0, 0, 82)
+DelayBox.BackgroundColor3 = Color3.fromRGB(30, 58, 44)
+DelayBox.Text = tostring(delaySeconds)
+DelayBox.TextColor3 = Color3.fromRGB(255, 246, 214)
+DelayBox.TextSize = 12
+DelayBox.Font = Enum.Font.GothamBold
+DelayBox.ClearTextOnFocus = false
+DelayBox.Parent = ControlsFrame
+
+local DelayCorner = Instance.new("UICorner")
+DelayCorner.CornerRadius = UDim.new(0, 6)
+DelayCorner.Parent = DelayBox
+
+local DeleteScriptBtn = Instance.new("TextButton")
+DeleteScriptBtn.Name = "DeleteScriptBtn"
+DeleteScriptBtn.Size = UDim2.new(1, -14, 0, 30)
+DeleteScriptBtn.Position = UDim2.new(0, 7, 0, 116)
+DeleteScriptBtn.BackgroundColor3 = Color3.fromRGB(135, 28, 36)
+DeleteScriptBtn.Text = "Deletar Script"
+DeleteScriptBtn.TextColor3 = Color3.fromRGB(255, 240, 240)
+DeleteScriptBtn.TextSize = 12
+DeleteScriptBtn.Font = Enum.Font.GothamBold
+DeleteScriptBtn.Parent = ControlsFrame
+
+local DeleteCorner = Instance.new("UICorner")
+DeleteCorner.CornerRadius = UDim.new(0, 6)
+DeleteCorner.Parent = DeleteScriptBtn
+
+local StatusLabel = Instance.new("TextLabel")
+StatusLabel.Size = UDim2.new(1, -14, 0, 20)
+StatusLabel.Position = UDim2.new(0, 8, 1, -24)
+StatusLabel.BackgroundTransparency = 1
+StatusLabel.Text = "Alvos: Green, Yellow, Blue, Red"
+StatusLabel.TextColor3 = Color3.fromRGB(224, 198, 118)
+StatusLabel.TextSize = 10
+StatusLabel.Font = Enum.Font.Gotham
+StatusLabel.TextXAlignment = Enum.TextXAlignment.Left
+StatusLabel.Parent = ControlsFrame
+
+-- Coluna da direita: Preview da skin + Apelido carlao
+local PreviewCard = Instance.new("Frame")
+PreviewCard.Name = "PreviewCard"
+PreviewCard.Size = UDim2.new(0, 102, 1, -46)
+PreviewCard.Position = UDim2.new(0, 202, 0, 40)
+PreviewCard.BackgroundColor3 = Color3.fromRGB(16, 35, 26)
+PreviewCard.BorderSizePixel = 0
+PreviewCard.Parent = MainFrame
+
+local PreviewCorner = Instance.new("UICorner")
+PreviewCorner.CornerRadius = UDim.new(0, 8)
+PreviewCorner.Parent = PreviewCard
+
+local PreviewStroke = Instance.new("UIStroke")
+PreviewStroke.Color = Color3.fromRGB(218, 178, 72)
+PreviewStroke.Thickness = 1.5
+PreviewStroke.Parent = PreviewCard
+
+local AvatarBox = Instance.new("Frame")
+AvatarBox.Name = "AvatarBox"
+AvatarBox.Size = UDim2.new(0, 84, 0, 84)
+AvatarBox.Position = UDim2.new(0.5, -42, 0, 10)
+AvatarBox.BackgroundColor3 = Color3.fromRGB(28, 56, 42)
+AvatarBox.BorderSizePixel = 0
+AvatarBox.Parent = PreviewCard
+
+local AvatarBoxCorner = Instance.new("UICorner")
+AvatarBoxCorner.CornerRadius = UDim.new(0, 8)
+AvatarBoxCorner.Parent = AvatarBox
+
+local AvatarBoxStroke = Instance.new("UIStroke")
+AvatarBoxStroke.Color = Color3.fromRGB(178, 42, 50)
+AvatarBoxStroke.Thickness = 1.5
+AvatarBoxStroke.Parent = AvatarBox
+
+local AvatarImage = Instance.new("ImageLabel")
+AvatarImage.Name = "AvatarImage"
+AvatarImage.Size = UDim2.new(1, -4, 1, -4)
+AvatarImage.Position = UDim2.new(0, 2, 0, 2)
+AvatarImage.BackgroundTransparency = 1
+AvatarImage.ScaleType = Enum.ScaleType.Fit
+AvatarImage.Parent = AvatarBox
+
+local AvatarImgCorner = Instance.new("UICorner")
+AvatarImgCorner.CornerRadius = UDim.new(0, 6)
+AvatarImgCorner.Parent = AvatarImage
+
+local NickLabel = Instance.new("TextLabel")
+NickLabel.Name = "NickLabel"
+NickLabel.Size = UDim2.new(1, -8, 0, 24)
+NickLabel.Position = UDim2.new(0, 4, 0, 100)
+NickLabel.BackgroundColor3 = Color3.fromRGB(158, 34, 42)
+NickLabel.Text = PROFILE_NICK
+NickLabel.TextColor3 = Color3.fromRGB(255, 250, 235)
+NickLabel.TextSize = 13
+NickLabel.Font = Enum.Font.GothamBold
+NickLabel.Parent = PreviewCard
+
+local NickCorner = Instance.new("UICorner")
+NickCorner.CornerRadius = UDim.new(0, 6)
+NickCorner.Parent = NickLabel
+
+local FestLabel = Instance.new("TextLabel")
+FestLabel.Size = UDim2.new(1, -8, 0, 38)
+FestLabel.Position = UDim2.new(0, 4, 0, 130)
+FestLabel.BackgroundTransparency = 1
+FestLabel.Text = "Feliz Natal\nPresentes"
+FestLabel.TextColor3 = Color3.fromRGB(238, 245, 242)
+FestLabel.TextSize = 11
+FestLabel.Font = Enum.Font.GothamBold
+FestLabel.TextYAlignment = Enum.TextYAlignment.Top
+FestLabel.Parent = PreviewCard
+
+task.spawn(function()
+	local ok, content = pcall(function()
+		return Players:GetUserThumbnailAsync(
+			PROFILE_USER_ID,
+			Enum.ThumbnailType.AvatarBust,
+			Enum.ThumbnailSize.Size180x180
+		)
+	end)
+	if ok and content and not destroyed and AvatarImage then
+		AvatarImage.Image = content
+	end
+end)
+
+local function destroyScriptCompletely()
+	if destroyed then
+		return
+	end
+	destroyed = true
+	stopAutoCollect()
+	autoExecEnabled = false
+
+	env.BattlepassAutoExec = false
+	env.BattlepassDelay = nil
+	env.BattlepassScriptSource = nil
+	env.AntiAFK_Loaded = false
+
+	if type(clearQueueFunc) == "function" then
+		pcall(clearQueueFunc)
+	end
+
+	if afkConnection then
+		pcall(function()
+			afkConnection:Disconnect()
+		end)
+		afkConnection = nil
+	end
+
+	for _, conn in ipairs(connections) do
+		pcall(function()
+			conn:Disconnect()
+		end)
+	end
+	table.clear(connections)
+
+	if ScreenGui then
+		pcall(function()
+			ScreenGui:Destroy()
+		end)
+	end
+
+	local currentScript = script
+	if currentScript and currentScript.Parent then
+		pcall(function()
+			currentScript:Destroy()
+		end)
+	end
+end
+
+-- Arrastar janela (Touch + Mouse)
+local dragging = false
+local dragStart = nil
+local startPos = nil
+
+table.insert(connections, TopBar.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		dragging = true
+		dragStart = input.Position
+		startPos = MainFrame.Position
+	end
+end))
+
+table.insert(connections, UserInputService.InputChanged:Connect(function(input)
+	if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+		local delta = input.Position - dragStart
+		MainFrame.Position = UDim2.new(
+			startPos.X.Scale,
+			startPos.X.Offset + delta.X,
+			startPos.Y.Scale,
+			startPos.Y.Offset + delta.Y
+		)
+	end
+end))
+
+table.insert(connections, UserInputService.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		dragging = false
+	end
+end))
+
+table.insert(connections, AutoExecBtn.MouseButton1Click:Connect(function()
+	if destroyed then
+		return
+	end
+	autoExecEnabled = not autoExecEnabled
+	env.BattlepassAutoExec = autoExecEnabled
+	refreshAutoExecVisual()
+	if autoExecEnabled then
+		queueSelfOnTeleport()
+	end
+end))
+
+table.insert(connections, LocalPlayer.OnTeleport:Connect(function()
+	if autoExecEnabled and not destroyed then
+		queueSelfOnTeleport()
+	end
+end))
+
+table.insert(connections, ToggleBtn.MouseButton1Click:Connect(function()
+	if destroyed then
+		return
+	end
+	if running then
+		stopAutoCollect()
+		ToggleBtn.Text = "Status: DESATIVADO"
+		ToggleBtn.BackgroundColor3 = Color3.fromRGB(168, 36, 44)
+	else
+		startAutoCollect()
+		ToggleBtn.Text = "Status: ATIVADO"
+		ToggleBtn.BackgroundColor3 = Color3.fromRGB(38, 148, 72)
+	end
+end))
+
+table.insert(connections, DelayBox.FocusLost:Connect(function()
+	if destroyed then
+		return
+	end
+	local parsed = tonumber((DelayBox.Text:gsub(",", ".")))
+	if parsed and parsed >= 0.05 then
+		delaySeconds = parsed
+		env.BattlepassDelay = delaySeconds
+	end
+	DelayBox.Text = tostring(delaySeconds)
+end))
+
+table.insert(connections, DeleteScriptBtn.MouseButton1Click:Connect(function()
+	destroyScriptCompletely()
+end))
