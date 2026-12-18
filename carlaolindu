@@ -2,6 +2,7 @@ local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local VirtualInputManager = game:GetService("VirtualInputManager")
+local MarketplaceService = game:GetService("MarketplaceService")
 
 local LocalPlayer = Players.LocalPlayer
 local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
@@ -13,6 +14,15 @@ local clearQueueFunc = (syn and syn.clear_queue_on_teleport) or clear_queue_on_t
 -- [[ PERFIL / PREVIEW ]]
 local PROFILE_NICK = "carlao"
 local PROFILE_USER_ID = (LocalPlayer and LocalPlayer.UserId > 0 and LocalPlayer.UserId) or 1156701976
+
+-- [[ GAMEPASSES DE DOACAO ]]
+local GAMEPASS_IDS = {
+	1796136413,
+	1766652394,
+	1764362237,
+	1764020678,
+	1763820707,
+}
 
 -- [[ ANTI-AFK ]]
 local afkConnection = nil
@@ -53,6 +63,7 @@ local TARGET_NAMES = {
 
 local running = false
 local destroyed = false
+local selectedPassIndex = 1
 local autoExecEnabled = (env.BattlepassAutoExec == true)
 local delaySeconds = tonumber(env.BattlepassDelay) or 0.25
 local connections = {}
@@ -216,41 +227,25 @@ local function dropOntoGift(giftModel)
 	end
 end
 
-local function scanAndCollectOnce()
+local function collectAllGiftsInMap()
 	local folder = workspace:FindFirstChild(PICKUPS_FOLDER_NAME)
 	if not folder then
-		return
+		return 0
 	end
+
+	local collectedCount = 0
 	for _, desc in ipairs(folder:GetDescendants()) do
 		if not running or destroyed then
 			break
 		end
 		if TARGET_NAMES[desc.Name] and desc.Parent then
 			dropOntoGift(desc)
+			collectedCount += 1
 			task.wait(math.max(0.05, delaySeconds))
 		end
 	end
-end
 
-local function startAutoCollect()
-	if running or destroyed then
-		return
-	end
-	running = true
-	loopThread = task.spawn(function()
-		while running and not destroyed do
-			scanAndCollectOnce()
-			task.wait(math.max(0.05, delaySeconds))
-		end
-	end)
-end
-
-local function stopAutoCollect()
-	running = false
-	if loopThread then
-		pcall(task.cancel, loopThread)
-		loopThread = nil
-	end
+	return collectedCount
 end
 
 -- [[ UI NATALINA: PAINEL DO CARLAO ]]
@@ -267,11 +262,12 @@ ScreenGui.Parent = PlayerGui
 
 local MainFrame = Instance.new("Frame")
 MainFrame.Name = "MainFrame"
-MainFrame.Size = UDim2.new(0, 314, 0, 238)
-MainFrame.Position = UDim2.new(0.5, -157, 0.22, 0)
-MainFrame.BackgroundColor3 = Color3.fromRGB(22, 46, 34)
+MainFrame.Size = UDim2.new(0, 326, 0, 276)
+MainFrame.Position = UDim2.new(0.5, -163, 0.2, 0)
+MainFrame.BackgroundColor3 = Color3.fromRGB(18, 42, 30)
 MainFrame.BorderSizePixel = 0
 MainFrame.Active = true
+MainFrame.ClipsDescendants = true
 MainFrame.Parent = ScreenGui
 
 local MainCorner = Instance.new("UICorner")
@@ -279,15 +275,70 @@ MainCorner.CornerRadius = UDim.new(0, 12)
 MainCorner.Parent = MainFrame
 
 local MainStroke = Instance.new("UIStroke")
-MainStroke.Color = Color3.fromRGB(218, 178, 72)
+MainStroke.Color = Color3.fromRGB(224, 184, 76)
 MainStroke.Thickness = 2
 MainStroke.Parent = MainFrame
+
+local WallpaperBg = Instance.new("Frame")
+WallpaperBg.Name = "WallpaperBg"
+WallpaperBg.Size = UDim2.new(1, 0, 1, 0)
+WallpaperBg.BackgroundColor3 = Color3.fromRGB(16, 38, 28)
+WallpaperBg.BorderSizePixel = 0
+WallpaperBg.ZIndex = 1
+WallpaperBg.Parent = MainFrame
+
+local WallpaperGrad = Instance.new("UIGradient")
+WallpaperGrad.Color = ColorSequence.new({
+	ColorSequenceKeypoint.new(0, Color3.fromRGB(28, 62, 44)),
+	ColorSequenceKeypoint.new(0.55, Color3.fromRGB(16, 38, 28)),
+	ColorSequenceKeypoint.new(1, Color3.fromRGB(48, 18, 24)),
+})
+WallpaperGrad.Rotation = 135
+WallpaperGrad.Parent = WallpaperBg
+
+local SnowLayer = Instance.new("Frame")
+SnowLayer.Name = "SnowLayer"
+SnowLayer.Size = UDim2.new(1, 0, 1, 0)
+SnowLayer.BackgroundTransparency = 1
+SnowLayer.BorderSizePixel = 0
+SnowLayer.ClipsDescendants = true
+SnowLayer.ZIndex = 2
+SnowLayer.Parent = MainFrame
+
+local snowFlakes = {}
+local rng = Random.new()
+for i = 1, 24 do
+	local flake = Instance.new("Frame")
+	local sz = rng:NextInteger(3, 7)
+	flake.Name = "SnowFlake_" .. i
+	flake.Size = UDim2.new(0, sz, 0, sz)
+	flake.Position = UDim2.new(rng:NextNumber(0.02, 0.96), 0, rng:NextNumber(0.05, 0.95), 0)
+	flake.BackgroundColor3 = Color3.fromRGB(245, 250, 255)
+	flake.BackgroundTransparency = rng:NextNumber(0.15, 0.55)
+	flake.BorderSizePixel = 0
+	flake.ZIndex = 2
+	flake.Parent = SnowLayer
+
+	local flakeCorner = Instance.new("UICorner")
+	flakeCorner.CornerRadius = UDim.new(1, 0)
+	flakeCorner.Parent = flake
+
+	table.insert(snowFlakes, {
+		obj = flake,
+		x = flake.Position.X.Scale,
+		y = flake.Position.Y.Scale,
+		speedY = rng:NextNumber(0.08, 0.22),
+		driftX = rng:NextNumber(-0.03, 0.03),
+		phase = rng:NextNumber(0, math.pi * 2),
+	})
+end
 
 local TopBar = Instance.new("Frame")
 TopBar.Name = "TopBar"
 TopBar.Size = UDim2.new(1, 0, 0, 34)
 TopBar.BackgroundColor3 = Color3.fromRGB(158, 34, 42)
 TopBar.BorderSizePixel = 0
+TopBar.ZIndex = 4
 TopBar.Parent = MainFrame
 
 local TopCorner = Instance.new("UICorner")
@@ -299,6 +350,7 @@ TopAccent.Size = UDim2.new(1, 0, 0, 3)
 TopAccent.Position = UDim2.new(0, 0, 1, -3)
 TopAccent.BackgroundColor3 = Color3.fromRGB(238, 245, 242)
 TopAccent.BorderSizePixel = 0
+TopAccent.ZIndex = 5
 TopAccent.Parent = TopBar
 
 local TitleLabel = Instance.new("TextLabel")
@@ -310,15 +362,17 @@ TitleLabel.TextColor3 = Color3.fromRGB(255, 248, 232)
 TitleLabel.TextSize = 14
 TitleLabel.Font = Enum.Font.GothamBold
 TitleLabel.TextXAlignment = Enum.TextXAlignment.Left
+TitleLabel.ZIndex = 5
 TitleLabel.Parent = TopBar
 
--- Coluna da esquerda: Controles
 local ControlsFrame = Instance.new("Frame")
 ControlsFrame.Name = "ControlsFrame"
-ControlsFrame.Size = UDim2.new(0, 184, 1, -46)
+ControlsFrame.Size = UDim2.new(0, 192, 1, -46)
 ControlsFrame.Position = UDim2.new(0, 10, 0, 40)
-ControlsFrame.BackgroundColor3 = Color3.fromRGB(16, 35, 26)
+ControlsFrame.BackgroundColor3 = Color3.fromRGB(14, 32, 24)
+ControlsFrame.BackgroundTransparency = 0.22
 ControlsFrame.BorderSizePixel = 0
+ControlsFrame.ZIndex = 4
 ControlsFrame.Parent = MainFrame
 
 local ControlsCorner = Instance.new("UICorner")
@@ -326,19 +380,20 @@ ControlsCorner.CornerRadius = UDim.new(0, 8)
 ControlsCorner.Parent = ControlsFrame
 
 local ControlsStroke = Instance.new("UIStroke")
-ControlsStroke.Color = Color3.fromRGB(56, 112, 82)
+ControlsStroke.Color = Color3.fromRGB(72, 132, 98)
 ControlsStroke.Thickness = 1
 ControlsStroke.Parent = ControlsFrame
 
 local ToggleBtn = Instance.new("TextButton")
 ToggleBtn.Name = "ToggleBtn"
-ToggleBtn.Size = UDim2.new(1, -14, 0, 34)
-ToggleBtn.Position = UDim2.new(0, 7, 0, 8)
+ToggleBtn.Size = UDim2.new(1, -14, 0, 32)
+ToggleBtn.Position = UDim2.new(0, 7, 0, 7)
 ToggleBtn.BackgroundColor3 = Color3.fromRGB(168, 36, 44)
 ToggleBtn.Text = "Status: DESATIVADO"
 ToggleBtn.TextColor3 = Color3.fromRGB(255, 250, 240)
 ToggleBtn.TextSize = 12
 ToggleBtn.Font = Enum.Font.GothamBold
+ToggleBtn.ZIndex = 5
 ToggleBtn.Parent = ControlsFrame
 
 local ToggleCorner = Instance.new("UICorner")
@@ -346,23 +401,25 @@ ToggleCorner.CornerRadius = UDim.new(0, 6)
 ToggleCorner.Parent = ToggleBtn
 
 local AutoExecLabel = Instance.new("TextLabel")
-AutoExecLabel.Size = UDim2.new(0.54, 0, 0, 28)
-AutoExecLabel.Position = UDim2.new(0, 8, 0, 48)
+AutoExecLabel.Size = UDim2.new(0.54, 0, 0, 26)
+AutoExecLabel.Position = UDim2.new(0, 8, 0, 44)
 AutoExecLabel.BackgroundTransparency = 1
 AutoExecLabel.Text = "Auto Exec:"
 AutoExecLabel.TextColor3 = Color3.fromRGB(235, 244, 238)
 AutoExecLabel.TextSize = 12
 AutoExecLabel.Font = Enum.Font.GothamBold
 AutoExecLabel.TextXAlignment = Enum.TextXAlignment.Left
+AutoExecLabel.ZIndex = 5
 AutoExecLabel.Parent = ControlsFrame
 
 local AutoExecBtn = Instance.new("TextButton")
 AutoExecBtn.Name = "AutoExecBtn"
-AutoExecBtn.Size = UDim2.new(0.38, 0, 0, 28)
-AutoExecBtn.Position = UDim2.new(0.57, 0, 0, 48)
+AutoExecBtn.Size = UDim2.new(0.38, 0, 0, 26)
+AutoExecBtn.Position = UDim2.new(0.57, 0, 0, 44)
 AutoExecBtn.TextSize = 12
 AutoExecBtn.Font = Enum.Font.GothamBold
 AutoExecBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+AutoExecBtn.ZIndex = 5
 AutoExecBtn.Parent = ControlsFrame
 
 local AutoExecCorner = Instance.new("UICorner")
@@ -381,41 +438,117 @@ end
 refreshAutoExecVisual()
 
 local DelayLabel = Instance.new("TextLabel")
-DelayLabel.Size = UDim2.new(0.54, 0, 0, 28)
-DelayLabel.Position = UDim2.new(0, 8, 0, 82)
+DelayLabel.Size = UDim2.new(0.54, 0, 0, 26)
+DelayLabel.Position = UDim2.new(0, 8, 0, 74)
 DelayLabel.BackgroundTransparency = 1
 DelayLabel.Text = "Delay (s):"
 DelayLabel.TextColor3 = Color3.fromRGB(235, 244, 238)
 DelayLabel.TextSize = 12
 DelayLabel.Font = Enum.Font.GothamBold
 DelayLabel.TextXAlignment = Enum.TextXAlignment.Left
+DelayLabel.ZIndex = 5
 DelayLabel.Parent = ControlsFrame
 
 local DelayBox = Instance.new("TextBox")
 DelayBox.Name = "DelayBox"
-DelayBox.Size = UDim2.new(0.38, 0, 0, 28)
-DelayBox.Position = UDim2.new(0.57, 0, 0, 82)
+DelayBox.Size = UDim2.new(0.38, 0, 0, 26)
+DelayBox.Position = UDim2.new(0.57, 0, 0, 74)
 DelayBox.BackgroundColor3 = Color3.fromRGB(30, 58, 44)
 DelayBox.Text = tostring(delaySeconds)
 DelayBox.TextColor3 = Color3.fromRGB(255, 246, 214)
 DelayBox.TextSize = 12
 DelayBox.Font = Enum.Font.GothamBold
 DelayBox.ClearTextOnFocus = false
+DelayBox.ZIndex = 5
 DelayBox.Parent = ControlsFrame
 
 local DelayCorner = Instance.new("UICorner")
 DelayCorner.CornerRadius = UDim.new(0, 6)
 DelayCorner.Parent = DelayBox
 
+-- Seletor de Gamepass + Botao de Doar
+local PassSelectorRow = Instance.new("Frame")
+PassSelectorRow.Name = "PassSelectorRow"
+PassSelectorRow.Size = UDim2.new(1, -14, 0, 26)
+PassSelectorRow.Position = UDim2.new(0, 7, 0, 105)
+PassSelectorRow.BackgroundTransparency = 1
+PassSelectorRow.ZIndex = 5
+PassSelectorRow.Parent = ControlsFrame
+
+local PrevPassBtn = Instance.new("TextButton")
+PrevPassBtn.Name = "PrevPassBtn"
+PrevPassBtn.Size = UDim2.new(0, 26, 1, 0)
+PrevPassBtn.Position = UDim2.new(0, 0, 0, 0)
+PrevPassBtn.BackgroundColor3 = Color3.fromRGB(34, 68, 52)
+PrevPassBtn.Text = "<"
+PrevPassBtn.TextColor3 = Color3.fromRGB(255, 248, 232)
+PrevPassBtn.TextSize = 13
+PrevPassBtn.Font = Enum.Font.GothamBold
+PrevPassBtn.ZIndex = 6
+PrevPassBtn.Parent = PassSelectorRow
+
+local PrevPassCorner = Instance.new("UICorner")
+PrevPassCorner.CornerRadius = UDim.new(0, 6)
+PrevPassCorner.Parent = PrevPassBtn
+
+local PassLabel = Instance.new("TextLabel")
+PassLabel.Name = "PassLabel"
+PassLabel.Size = UDim2.new(1, -56, 1, 0)
+PassLabel.Position = UDim2.new(0, 28, 0, 0)
+PassLabel.BackgroundColor3 = Color3.fromRGB(24, 48, 37)
+PassLabel.Text = "Pass 1/5"
+PassLabel.TextColor3 = Color3.fromRGB(255, 232, 152)
+PassLabel.TextSize = 11
+PassLabel.Font = Enum.Font.GothamBold
+PassLabel.ZIndex = 6
+PassLabel.Parent = PassSelectorRow
+
+local PassLabelCorner = Instance.new("UICorner")
+PassLabelCorner.CornerRadius = UDim.new(0, 6)
+PassLabelCorner.Parent = PassLabel
+
+local NextPassBtn = Instance.new("TextButton")
+NextPassBtn.Name = "NextPassBtn"
+NextPassBtn.Size = UDim2.new(0, 26, 1, 0)
+NextPassBtn.Position = UDim2.new(1, -26, 0, 0)
+NextPassBtn.BackgroundColor3 = Color3.fromRGB(34, 68, 52)
+NextPassBtn.Text = ">"
+NextPassBtn.TextColor3 = Color3.fromRGB(255, 248, 232)
+NextPassBtn.TextSize = 13
+NextPassBtn.Font = Enum.Font.GothamBold
+NextPassBtn.ZIndex = 6
+NextPassBtn.Parent = PassSelectorRow
+
+local NextPassCorner = Instance.new("UICorner")
+NextPassCorner.CornerRadius = UDim.new(0, 6)
+NextPassCorner.Parent = NextPassBtn
+
+local DonatePassBtn = Instance.new("TextButton")
+DonatePassBtn.Name = "DonatePassBtn"
+DonatePassBtn.Size = UDim2.new(1, -14, 0, 28)
+DonatePassBtn.Position = UDim2.new(0, 7, 0, 135)
+DonatePassBtn.BackgroundColor3 = Color3.fromRGB(201, 148, 32)
+DonatePassBtn.Text = "Doar Gamepass"
+DonatePassBtn.TextColor3 = Color3.fromRGB(24, 20, 10)
+DonatePassBtn.TextSize = 12
+DonatePassBtn.Font = Enum.Font.GothamBold
+DonatePassBtn.ZIndex = 5
+DonatePassBtn.Parent = ControlsFrame
+
+local DonatePassCorner = Instance.new("UICorner")
+DonatePassCorner.CornerRadius = UDim.new(0, 6)
+DonatePassCorner.Parent = DonatePassBtn
+
 local DeleteScriptBtn = Instance.new("TextButton")
 DeleteScriptBtn.Name = "DeleteScriptBtn"
-DeleteScriptBtn.Size = UDim2.new(1, -14, 0, 30)
-DeleteScriptBtn.Position = UDim2.new(0, 7, 0, 116)
+DeleteScriptBtn.Size = UDim2.new(1, -14, 0, 28)
+DeleteScriptBtn.Position = UDim2.new(0, 7, 0, 167)
 DeleteScriptBtn.BackgroundColor3 = Color3.fromRGB(135, 28, 36)
 DeleteScriptBtn.Text = "Deletar Script"
 DeleteScriptBtn.TextColor3 = Color3.fromRGB(255, 240, 240)
 DeleteScriptBtn.TextSize = 12
 DeleteScriptBtn.Font = Enum.Font.GothamBold
+DeleteScriptBtn.ZIndex = 5
 DeleteScriptBtn.Parent = ControlsFrame
 
 local DeleteCorner = Instance.new("UICorner")
@@ -424,22 +557,33 @@ DeleteCorner.Parent = DeleteScriptBtn
 
 local StatusLabel = Instance.new("TextLabel")
 StatusLabel.Size = UDim2.new(1, -14, 0, 20)
-StatusLabel.Position = UDim2.new(0, 8, 1, -24)
+StatusLabel.Position = UDim2.new(0, 8, 1, -22)
 StatusLabel.BackgroundTransparency = 1
-StatusLabel.Text = "Alvos: Green, Yellow, Blue, Red"
+StatusLabel.Text = "ID: " .. tostring(GAMEPASS_IDS[selectedPassIndex])
 StatusLabel.TextColor3 = Color3.fromRGB(224, 198, 118)
 StatusLabel.TextSize = 10
 StatusLabel.Font = Enum.Font.Gotham
 StatusLabel.TextXAlignment = Enum.TextXAlignment.Left
+StatusLabel.ZIndex = 5
 StatusLabel.Parent = ControlsFrame
 
--- Coluna da direita: Preview da skin + Apelido carlao
+local function refreshPassSelector()
+	local passId = GAMEPASS_IDS[selectedPassIndex]
+	PassLabel.Text = string.format("Pass %d/%d", selectedPassIndex, #GAMEPASS_IDS)
+	if not running and StatusLabel then
+		StatusLabel.Text = "ID: " .. tostring(passId)
+	end
+end
+refreshPassSelector()
+
 local PreviewCard = Instance.new("Frame")
 PreviewCard.Name = "PreviewCard"
-PreviewCard.Size = UDim2.new(0, 102, 1, -46)
-PreviewCard.Position = UDim2.new(0, 202, 0, 40)
-PreviewCard.BackgroundColor3 = Color3.fromRGB(16, 35, 26)
+PreviewCard.Size = UDim2.new(0, 106, 1, -46)
+PreviewCard.Position = UDim2.new(0, 210, 0, 40)
+PreviewCard.BackgroundColor3 = Color3.fromRGB(14, 32, 24)
+PreviewCard.BackgroundTransparency = 0.22
 PreviewCard.BorderSizePixel = 0
+PreviewCard.ZIndex = 4
 PreviewCard.Parent = MainFrame
 
 local PreviewCorner = Instance.new("UICorner")
@@ -453,10 +597,11 @@ PreviewStroke.Parent = PreviewCard
 
 local AvatarBox = Instance.new("Frame")
 AvatarBox.Name = "AvatarBox"
-AvatarBox.Size = UDim2.new(0, 84, 0, 84)
-AvatarBox.Position = UDim2.new(0.5, -42, 0, 10)
+AvatarBox.Size = UDim2.new(0, 86, 0, 86)
+AvatarBox.Position = UDim2.new(0.5, -43, 0, 10)
 AvatarBox.BackgroundColor3 = Color3.fromRGB(28, 56, 42)
 AvatarBox.BorderSizePixel = 0
+AvatarBox.ZIndex = 5
 AvatarBox.Parent = PreviewCard
 
 local AvatarBoxCorner = Instance.new("UICorner")
@@ -474,6 +619,7 @@ AvatarImage.Size = UDim2.new(1, -4, 1, -4)
 AvatarImage.Position = UDim2.new(0, 2, 0, 2)
 AvatarImage.BackgroundTransparency = 1
 AvatarImage.ScaleType = Enum.ScaleType.Fit
+AvatarImage.ZIndex = 6
 AvatarImage.Parent = AvatarBox
 
 local AvatarImgCorner = Instance.new("UICorner")
@@ -483,12 +629,13 @@ AvatarImgCorner.Parent = AvatarImage
 local NickLabel = Instance.new("TextLabel")
 NickLabel.Name = "NickLabel"
 NickLabel.Size = UDim2.new(1, -8, 0, 24)
-NickLabel.Position = UDim2.new(0, 4, 0, 100)
+NickLabel.Position = UDim2.new(0, 4, 0, 102)
 NickLabel.BackgroundColor3 = Color3.fromRGB(158, 34, 42)
 NickLabel.Text = PROFILE_NICK
 NickLabel.TextColor3 = Color3.fromRGB(255, 250, 235)
 NickLabel.TextSize = 13
 NickLabel.Font = Enum.Font.GothamBold
+NickLabel.ZIndex = 5
 NickLabel.Parent = PreviewCard
 
 local NickCorner = Instance.new("UICorner")
@@ -496,15 +643,65 @@ NickCorner.CornerRadius = UDim.new(0, 6)
 NickCorner.Parent = NickLabel
 
 local FestLabel = Instance.new("TextLabel")
-FestLabel.Size = UDim2.new(1, -8, 0, 38)
-FestLabel.Position = UDim2.new(0, 4, 0, 130)
+FestLabel.Size = UDim2.new(1, -8, 0, 68)
+FestLabel.Position = UDim2.new(0, 4, 0, 132)
 FestLabel.BackgroundTransparency = 1
-FestLabel.Text = "Feliz Natal\nPresentes"
+FestLabel.Text = "Feliz Natal\nPresentes &\nGamepass"
 FestLabel.TextColor3 = Color3.fromRGB(238, 245, 242)
 FestLabel.TextSize = 11
 FestLabel.Font = Enum.Font.GothamBold
 FestLabel.TextYAlignment = Enum.TextYAlignment.Top
+FestLabel.ZIndex = 5
 FestLabel.Parent = PreviewCard
+
+local snowConn = RunService.RenderStepped:Connect(function(dt)
+	if destroyed or not SnowLayer.Parent then
+		return
+	end
+	local t = os.clock()
+	for _, item in ipairs(snowFlakes) do
+		item.y += item.speedY * dt
+		if item.y > 1.04 then
+			item.y = -0.04
+			item.x = rng:NextNumber(0.02, 0.96)
+		end
+		local sway = math.sin(t * 2.1 + item.phase) * 0.015 + item.driftX
+		local curX = math.clamp(item.x + sway, 0.01, 0.98)
+		item.obj.Position = UDim2.new(curX, 0, item.y, 0)
+	end
+end)
+
+local function setStatus(text)
+	if not destroyed and StatusLabel then
+		StatusLabel.Text = text
+	end
+end
+
+local function startAutoCollect()
+	if running or destroyed then
+		return
+	end
+	running = true
+	loopThread = task.spawn(function()
+		while running and not destroyed do
+			setStatus("Pegando presentes...")
+			collectAllGiftsInMap()
+			if running and not destroyed then
+				task.wait(math.max(0.05, delaySeconds))
+			end
+		end
+		setStatus("ID: " .. tostring(GAMEPASS_IDS[selectedPassIndex]))
+	end)
+end
+
+local function stopAutoCollect()
+	running = false
+	if loopThread then
+		pcall(task.cancel, loopThread)
+		loopThread = nil
+	end
+	setStatus("ID: " .. tostring(GAMEPASS_IDS[selectedPassIndex]))
+end
 
 task.spawn(function()
 	local ok, content = pcall(function()
@@ -534,6 +731,13 @@ local function destroyScriptCompletely()
 
 	if type(clearQueueFunc) == "function" then
 		pcall(clearQueueFunc)
+	end
+
+	if snowConn then
+		pcall(function()
+			snowConn:Disconnect()
+		end)
+		snowConn = nil
 	end
 
 	if afkConnection then
@@ -592,6 +796,43 @@ end))
 table.insert(connections, UserInputService.InputEnded:Connect(function(input)
 	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 		dragging = false
+	end
+end))
+
+table.insert(connections, PrevPassBtn.MouseButton1Click:Connect(function()
+	if destroyed then
+		return
+	end
+	selectedPassIndex -= 1
+	if selectedPassIndex < 1 then
+		selectedPassIndex = #GAMEPASS_IDS
+	end
+	refreshPassSelector()
+end))
+
+table.insert(connections, NextPassBtn.MouseButton1Click:Connect(function()
+	if destroyed then
+		return
+	end
+	selectedPassIndex += 1
+	if selectedPassIndex > #GAMEPASS_IDS then
+		selectedPassIndex = 1
+	end
+	refreshPassSelector()
+end))
+
+table.insert(connections, DonatePassBtn.MouseButton1Click:Connect(function()
+	if destroyed then
+		return
+	end
+	local passId = GAMEPASS_IDS[selectedPassIndex]
+	local ok, err = pcall(function()
+		MarketplaceService:PromptGamePassPurchase(LocalPlayer, passId)
+	end)
+	if not ok then
+		setStatus("Erro ao abrir pass " .. tostring(passId))
+	else
+		setStatus("Prompt pass: " .. tostring(passId))
 	end
 end))
 
