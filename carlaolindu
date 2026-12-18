@@ -52,9 +52,11 @@ if not env.AntiAFK_Loaded then
 	end)
 end
 
--- [[ AUTO COLLECT: BATTLEPASS PICKUPS ]]
+-- [[ AUTO COLLECT: BATTLEPASS PICKUPS + PRESENT DROPS ]]
 local PICKUPS_FOLDER_NAME = "BattlepassPickups"
-local TARGET_NAMES = {
+local PRESENT_DROPS_FOLDER_NAME = "PresentDrops"
+
+local TARGET_PICKUP_NAMES = {
 	GreenGift = true,
 	YellowGift = true,
 	BlueGift = true,
@@ -109,34 +111,45 @@ local function getCharacterParts()
 	return char, humanoid, hrp
 end
 
-local function getGiftTopAndPart(giftModel)
-	if not giftModel or not giftModel.Parent then
+local function getTargetTopAndPart(targetObj)
+	if not targetObj or not targetObj.Parent then
 		return nil, nil
 	end
-	if giftModel:IsA("BasePart") then
-		local topY = giftModel.Position.Y + (giftModel.Size.Y * 0.5)
-		return Vector3.new(giftModel.Position.X, topY, giftModel.Position.Z), giftModel
+
+	local preferredPart = nil
+	if targetObj:IsA("Model") then
+		preferredPart = targetObj:FindFirstChild("Present", true)
+			or (targetObj:FindFirstChild("Pickup") and (targetObj.Pickup:IsA("BasePart") and targetObj.Pickup or targetObj.Pickup:FindFirstChildWhichIsA("BasePart", true)))
+			or targetObj:FindFirstChild("Root", true)
+			or targetObj.PrimaryPart
+			or targetObj:FindFirstChildWhichIsA("BasePart", true)
 	end
-	if giftModel:IsA("Model") then
-		local anyPart = giftModel:FindFirstChildWhichIsA("BasePart", true)
+
+	if targetObj:IsA("BasePart") then
+		local topY = targetObj.Position.Y + (targetObj.Size.Y * 0.5)
+		return Vector3.new(targetObj.Position.X, topY, targetObj.Position.Z), targetObj
+	end
+
+	if targetObj:IsA("Model") then
 		local okBBox, cf, size = pcall(function()
-			return giftModel:GetBoundingBox()
+			return targetObj:GetBoundingBox()
 		end)
 		if okBBox and typeof(cf) == "CFrame" and typeof(size) == "Vector3" then
 			local topY = cf.Position.Y + (size.Y * 0.5)
-			return Vector3.new(cf.Position.X, topY, cf.Position.Z), (giftModel.PrimaryPart or anyPart)
+			return Vector3.new(cf.Position.X, topY, cf.Position.Z), preferredPart
+		end
+		if preferredPart and preferredPart:IsA("BasePart") then
+			local topY = preferredPart.Position.Y + (preferredPart.Size.Y * 0.5)
+			return Vector3.new(preferredPart.Position.X, topY, preferredPart.Position.Z), preferredPart
 		end
 		local okPivot, pivotCf = pcall(function()
-			return giftModel:GetPivot()
+			return targetObj:GetPivot()
 		end)
 		if okPivot and typeof(pivotCf) == "CFrame" then
-			return pivotCf.Position, (giftModel.PrimaryPart or anyPart)
-		end
-		if anyPart then
-			local topY = anyPart.Position.Y + (anyPart.Size.Y * 0.5)
-			return Vector3.new(anyPart.Position.X, topY, anyPart.Position.Z), anyPart
+			return pivotCf.Position, preferredPart
 		end
 	end
+
 	return nil, nil
 end
 
@@ -149,19 +162,87 @@ local function getCharacterClearance(char, humanoid, hrp)
 	return hip + halfH + 3.5
 end
 
-local function dropOntoGift(giftModel)
-	if not running or destroyed then
-		return
+local function setKeyEState(isDown)
+	pcall(function()
+		VirtualInputManager:SendKeyEvent(isDown, Enum.KeyCode.E, false, game)
+	end)
+end
+
+local function holdKeyEUntilDisappears(targetObj, hrp, part, maxHoldSeconds)
+	local prompt = targetObj:FindFirstChildWhichIsA("ProximityPrompt", true)
+	local deadline = os.clock() + (maxHoldSeconds or 6.0)
+	local keyHeld = false
+
+	local function releaseKeyE()
+		if keyHeld then
+			keyHeld = false
+			setKeyEState(false)
+		end
 	end
-	if not TARGET_NAMES[giftModel.Name] then
+
+	if prompt and typeof(fireproximityprompt) == "function" then
+		pcall(function()
+			fireproximityprompt(prompt)
+		end)
+	end
+
+	setKeyEState(true)
+	keyHeld = true
+
+	while running and not destroyed and targetObj.Parent and os.clock() < deadline do
+		if prompt and typeof(fireproximityprompt) == "function" then
+			pcall(function()
+				fireproximityprompt(prompt)
+			end)
+		end
+
+		if part and part.Parent and hrp and hrp.Parent and typeof(firetouchinterest) == "function" then
+			pcall(function()
+				firetouchinterest(hrp, part, 0)
+				task.wait()
+				firetouchinterest(hrp, part, 1)
+			end)
+		end
+
+		if not targetObj.Parent then
+			break
+		end
+
+		task.wait(0.1)
+	end
+
+	releaseKeyE()
+
+	-- Se ainda nao sumiu apos a primeira tentativa, tenta mais uma vez segurando E
+	if running and not destroyed and targetObj.Parent then
+		local retryDeadline = os.clock() + 3.0
+		setKeyEState(true)
+		keyHeld = true
+		while running and not destroyed and targetObj.Parent and os.clock() < retryDeadline do
+			if prompt and typeof(fireproximityprompt) == "function" then
+				pcall(function()
+					fireproximityprompt(prompt)
+				end)
+			end
+			if not targetObj.Parent then
+				break
+			end
+			task.wait(0.1)
+		end
+		releaseKeyE()
+	end
+end
+
+local function dropOntoTarget(targetObj, isInteractPresent)
+	if not running or destroyed then
 		return
 	end
 	local char, humanoid, hrp = getCharacterParts()
 	if not hrp then
 		return
 	end
-	local topPos, part = getGiftTopAndPart(giftModel)
-	if not topPos or not giftModel.Parent then
+	local topPos, part = getTargetTopAndPart(targetObj)
+	if not topPos or not targetObj.Parent then
 		return
 	end
 
@@ -184,12 +265,12 @@ local function dropOntoGift(giftModel)
 	end)
 
 	local dropDeadline = os.clock() + 0.4
-	while running and not destroyed and giftModel.Parent and os.clock() < dropDeadline do
+	while running and not destroyed and targetObj.Parent and os.clock() < dropDeadline do
 		char, humanoid, hrp = getCharacterParts()
 		if not hrp then
 			break
 		end
-		local curTop = select(1, getGiftTopAndPart(giftModel)) or topPos
+		local curTop = select(1, getTargetTopAndPart(targetObj)) or topPos
 		local targetMinY = curTop.Y + ((humanoid and humanoid.HipHeight and humanoid.HipHeight > 0 and humanoid.HipHeight) or 3.0) + ((hrp.Size and hrp.Size.Y * 0.5) or 1.0)
 		local nextY = math.max(targetMinY, hrp.Position.Y - 1.35)
 		local nextPos = Vector3.new(curTop.X, nextY, curTop.Z)
@@ -211,37 +292,76 @@ local function dropOntoGift(giftModel)
 		RunService.Heartbeat:Wait()
 	end
 
-	local prompt = giftModel:FindFirstChildWhichIsA("ProximityPrompt", true)
-	if prompt and typeof(fireproximityprompt) == "function" then
-		pcall(function()
-			fireproximityprompt(prompt)
-		end)
+	char, humanoid, hrp = getCharacterParts()
+	if not hrp or not targetObj.Parent then
+		return
 	end
 
-	if part and part.Parent and typeof(firetouchinterest) == "function" then
-		pcall(function()
-			firetouchinterest(hrp, part, 0)
-			task.wait()
-			firetouchinterest(hrp, part, 1)
-		end)
+	if isInteractPresent then
+		holdKeyEUntilDisappears(targetObj, hrp, part, 6.0)
+	else
+		local prompt = targetObj:FindFirstChildWhichIsA("ProximityPrompt", true)
+		if prompt and typeof(fireproximityprompt) == "function" then
+			pcall(function()
+				fireproximityprompt(prompt)
+			end)
+		end
+		if part and part.Parent and typeof(firetouchinterest) == "function" then
+			pcall(function()
+				firetouchinterest(hrp, part, 0)
+				task.wait()
+				firetouchinterest(hrp, part, 1)
+			end)
+		end
 	end
 end
 
-local function collectAllGiftsInMap()
-	local folder = workspace:FindFirstChild(PICKUPS_FOLDER_NAME)
-	if not folder then
-		return 0
+local function isPresentDropCandidate(obj)
+	if not obj or not obj.Parent then
+		return false
+	end
+	if obj:IsA("Model") and obj.Name:match("^Present") then
+		return true
+	end
+	if obj:IsA("ProximityPrompt") and obj.Parent and obj.Parent.Name == "Present" then
+		return true
+	end
+	return false
+end
+
+local function collectAllTargetsInMap()
+	local collectedCount = 0
+
+	local pickupsFolder = workspace:FindFirstChild(PICKUPS_FOLDER_NAME)
+	if pickupsFolder then
+		for _, desc in ipairs(pickupsFolder:GetDescendants()) do
+			if not running or destroyed then
+				break
+			end
+			if TARGET_PICKUP_NAMES[desc.Name] and desc.Parent then
+				dropOntoTarget(desc, false)
+				collectedCount += 1
+				task.wait(math.max(0.05, delaySeconds))
+			end
+		end
 	end
 
-	local collectedCount = 0
-	for _, desc in ipairs(folder:GetDescendants()) do
-		if not running or destroyed then
-			break
-		end
-		if TARGET_NAMES[desc.Name] and desc.Parent then
-			dropOntoGift(desc)
-			collectedCount += 1
-			task.wait(math.max(0.05, delaySeconds))
+	local presentDropsFolder = workspace:FindFirstChild(PRESENT_DROPS_FOLDER_NAME)
+	if presentDropsFolder then
+		local seen = {}
+		for _, desc in ipairs(presentDropsFolder:GetDescendants()) do
+			if not running or destroyed then
+				break
+			end
+			if isPresentDropCandidate(desc) then
+				local targetModel = desc:IsA("Model") and desc or (desc.Parent and desc.Parent.Parent)
+				if targetModel and targetModel:IsA("Model") and targetModel.Parent and not seen[targetModel] then
+					seen[targetModel] = true
+					dropOntoTarget(targetModel, true)
+					collectedCount += 1
+					task.wait(math.max(0.05, delaySeconds))
+				end
+			end
 		end
 	end
 
@@ -466,7 +586,6 @@ local DelayCorner = Instance.new("UICorner")
 DelayCorner.CornerRadius = UDim.new(0, 6)
 DelayCorner.Parent = DelayBox
 
--- Seletor de Gamepass + Botao de Doar
 local PassSelectorRow = Instance.new("Frame")
 PassSelectorRow.Name = "PassSelectorRow"
 PassSelectorRow.Size = UDim2.new(1, -14, 0, 26)
@@ -559,7 +678,7 @@ local StatusLabel = Instance.new("TextLabel")
 StatusLabel.Size = UDim2.new(1, -14, 0, 20)
 StatusLabel.Position = UDim2.new(0, 8, 1, -22)
 StatusLabel.BackgroundTransparency = 1
-StatusLabel.Text = "ID: " .. tostring(GAMEPASS_IDS[selectedPassIndex])
+StatusLabel.Text = "Segura E nos presentes"
 StatusLabel.TextColor3 = Color3.fromRGB(224, 198, 118)
 StatusLabel.TextSize = 10
 StatusLabel.Font = Enum.Font.Gotham
@@ -684,8 +803,8 @@ local function startAutoCollect()
 	running = true
 	loopThread = task.spawn(function()
 		while running and not destroyed do
-			setStatus("Pegando presentes...")
-			collectAllGiftsInMap()
+			setStatus("Segurando E...")
+			collectAllTargetsInMap()
 			if running and not destroyed then
 				task.wait(math.max(0.05, delaySeconds))
 			end
@@ -696,6 +815,7 @@ end
 
 local function stopAutoCollect()
 	running = false
+	setKeyEState(false)
 	if loopThread then
 		pcall(task.cancel, loopThread)
 		loopThread = nil
@@ -826,7 +946,7 @@ table.insert(connections, DonatePassBtn.MouseButton1Click:Connect(function()
 		return
 	end
 	local passId = GAMEPASS_IDS[selectedPassIndex]
-	local ok, err = pcall(function()
+	local ok = pcall(function()
 		MarketplaceService:PromptGamePassPurchase(LocalPlayer, passId)
 	end)
 	if not ok then
